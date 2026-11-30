@@ -972,16 +972,17 @@ function formUsuario(id) {
     </div>
     <div class="campo"><label for="cx-perfil">Perfil <span class="obrig">*</span></label><select id="cx-perfil"><option value="">Selecione</option>${opcoes(PERFIS, x.perfil)}</select></div>
     <div class="grade grade-2">
-      <div class="campo"><label for="cx-user">Usuário <span class="obrig">*</span></label><input type="text" id="cx-user" value="${esc(x.usuario)}" autocapitalize="none" autocomplete="off"></div>
+      <div class="campo"><label for="cx-user">Usuário <span class="obrig">*</span></label><input type="text" id="cx-user" name="cx-login-cadastro" value="${esc(x.usuario)}" autocapitalize="none" autocomplete="off" data-lpignore="true"></div>
       <div class="campo"><label for="cx-senha">Senha ${id ? '<span class="mudo pequeno">(em branco = mantém)</span>' : '<span class="obrig">*</span>'}</label><input type="password" id="cx-senha" autocomplete="new-password"></div>
     </div>
-    <p class="mudo pequeno">A senha definida aqui é temporária: a pessoa cria a própria senha no primeiro acesso. Mínimo de 8 caracteres.</p>`, {
+    ${id ? `<p class="pequeno"><strong>Senha atual:</strong> ${x.trocarSenha ? 'temporária – a pessoa ainda não fez o 1º acesso' : 'pessoal (criada pela própria pessoa)'}${x.senhaEm ? ` · última troca ${fmtDataHora(x.senhaEm)} por ${esc(x.senhaPor)}` : ''}</p>` : ''}
+    <p class="mudo pequeno">A senha definida aqui é temporária: no primeiro acesso a pessoa é obrigada a criar a própria senha, e a temporária deixa de valer. Mínimo de 8 caracteres.</p>`, {
     aoConfirmar: async () => {
       const item = {
         id, nome: $('#cx-nome').value, unidades: $$('input[name=cx-uni]:checked').map((i) => i.value), whatsapp: $('#cx-wpp').value,
         email: $('#cx-mail').value, perfil: $('#cx-perfil').value, usuario: $('#cx-user').value, senha: $('#cx-senha').value,
       };
-      return (await executar('salvarUsuario', { item }, 'Usuário salvo.', () => telaCadastros('usuarios'))) !== false;
+      return (await executar('salvarUsuario', { item }, item.senha ? 'Usuário salvo. Senha temporária gravada: no 1º acesso a pessoa cria a própria senha.' : 'Usuário salvo.', () => telaCadastros('usuarios'))) !== false;
     },
   });
 }
