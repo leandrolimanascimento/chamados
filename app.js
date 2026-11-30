@@ -251,7 +251,7 @@ function telaLogin() {
     <div class="faixa"></div>
     <h1>Chamados</h1>
     <form id="form-login" novalidate>
-      <div class="campo"><label for="l-usuario">Usuário</label><input type="text" id="l-usuario" autocomplete="username" autocapitalize="none" required></div>
+      <div class="campo"><label for="l-usuario">Usuário ou e-mail</label><input type="text" id="l-usuario" autocomplete="username" autocapitalize="none" required></div>
       <div class="campo"><label for="l-senha">Senha</label><input type="password" id="l-senha" autocomplete="current-password" required></div>
       <div class="erro-campo" id="l-erro"></div>
       <button class="botao" style="width:100%">Entrar</button>
