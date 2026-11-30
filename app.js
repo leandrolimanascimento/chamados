@@ -686,7 +686,7 @@ function telaDetalhe(id) {
           <div class="grade grade-2">
             <div class="campo"><label for="a-st">Status</label><select id="a-st">${opcoes(STATUS.filter((s) => s !== 'Fechado'), c.status)}</select></div>
             ${gerir ? `<div class="campo"><label for="a-resp">Responsável</label><select id="a-resp">${ehCasa(c) ? '' : '<option value="">— Fila do Escritório (Leandro Cardoso) —</option>'}${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>` : ''}
-          </div><button class="botao secundario">Salvar andamento</button><span class="pequeno mudo"> Para fechar, use “Fechar chamado” (exige foto).</span></form></section>` : ''}
+          </div><button class="botao secundario">Salvar andamento</button><span class="pequeno mudo"> Para fechar, use “Fechar chamado”${ehCasa(c) ? '' : ' (exige foto)'}.</span></form></section>` : ''}
         <section class="cartao"><h2>Comentários e tratativa</h2>
           ${c.comentarios.length ? c.comentarios.map((m) => `<div class="comentario"><div class="pequeno mudo">${esc(nomeUsuario(m.usuario))} · ${fmtDataHora(m.em)}</div>${m.texto ? `<div class="texto-livre">${esc(m.texto)}</div>` : ''}${blocoAnexos(m.anexos)}</div>`).join('') : '<p class="mudo">Nenhum comentário.</p>'}
           <form id="form-com" novalidate><div class="campo"><label for="c-txt" class="pequeno">Novo comentário</label><textarea id="c-txt" style="min-height:70px" placeholder="O que foi feito, próximos passos…"></textarea></div>
@@ -814,12 +814,19 @@ function janelaFechar(c) {
     ${campoFotos('f-fotos', 'Fotos e anexos do fechamento')}
     <div class="erro-campo" id="f-erro"></div>`, {
     textoOk: 'Fechar chamado',
-    aoAbrir: () => ligarAnexos('f-fotos', fotos),
+    aoAbrir: () => {
+      ligarAnexos('f-fotos', fotos);
+      if (ehCasa(c)) { // Pessoal – Casa: foto/anexo opcional (30/11/2026)
+        const campo = $('#f-fotos').closest('.campo');
+        campo.querySelector('.obrig').hidden = true;
+        campo.querySelector('.pequeno.mudo').textContent = 'Opcional na fila Pessoal – Casa (até 5 itens, 5 MB cada). Câmera, Galeria/Imagem ou Arquivo.';
+      }
+    },
     aoConfirmar: async () => {
       const sol = $('#f-sol').value.trim(), res = $('#f-res').value;
       const faltam = [];
       if (!sol) faltam.push('descrição da solução'); if (!res) faltam.push('resultado final');
-      if (!fotos.length) { faltam.push('foto ou anexo'); $('#f-fotos-erro').textContent = 'Trava: nenhum chamado é fechado sem foto ou anexo.'; }
+      if (!fotos.length && !ehCasa(c)) { faltam.push('foto ou anexo'); $('#f-fotos-erro').textContent = 'Trava: nenhum chamado é fechado sem foto ou anexo.'; }
       if (faltam.length) { $('#f-erro').textContent = 'Preencha: ' + faltam.join(', ') + '.'; return false; }
       const r = await executar('fechar', { id: c.id, solucao: sol, resultado: res, fotos: paraEnvio(fotos) }, `Chamado ${numeroChamado(c)} fechado.`, () => telaDetalhe(c.id));
       return r !== false;
