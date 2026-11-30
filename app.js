@@ -80,7 +80,13 @@ async function api(acao, dados = {}, { mostrar = true, texto } = {}) {
 let db = null;
 async function recarregar(texto) { db = await api('dados', {}, { texto }); return db; }
 
-const unidade = (id) => db.unidades.find((u) => u.id === id);
+// 30/11/2026: fila "Pessoal – Casa" (só Leandro Nascimento e Thais; o servidor esconde dos demais)
+const UNIDADE_CASA = { id: 'casa', nome: 'Pessoal – Casa' };
+const MEMBROS_CASA = ['leandro lima nascimento', 'thais gomes coutinho'];
+const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const membroCasa = (u) => !!u && MEMBROS_CASA.includes(semAcento(u.nome));
+const ehCasa = (c) => !!c && c.unidade === UNIDADE_CASA.id;
+const unidade = (id) => (id === UNIDADE_CASA.id ? UNIDADE_CASA : db.unidades.find((u) => u.id === id));
 const setor = (id) => db.setores.find((s) => s.id === id);
 const usuario = (id) => db.usuarios.find((u) => u.id === id);
 const nomeUnidade = (id) => unidade(id)?.nome ?? '(unidade excluída)';
@@ -556,6 +562,7 @@ function telaNovo() {
    */
   const lerPara = (v) => {
     if (!v) return { unidade: '', para: '' };
+    if (v === UNIDADE_CASA.id) return { unidade: UNIDADE_CASA.id, para: UNIDADE_CASA.id };
     if (v.startsWith('fila:')) return { unidade: v.slice(5), para: '' };
     if (v === 'grupo:gerentes' || v === 'grupo:frentistas') return { unidade: '', para: v };
     if (v.startsWith('grupo:frentistas:')) return { unidade: v.slice('grupo:frentistas:'.length), para: v };
@@ -574,8 +581,10 @@ function telaNovo() {
       const lista = db.usuarios.filter((x) => PERFIS_DESTINO.includes(x.perfil))
         .flatMap((x) => x.unidades.filter((id) => unidade(id)).map((id) => ({ id: `${x.id}@${id}`, nome: `${x.nome} (${x.perfil} – ${nomeUnidade(id)})` })))
         .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+      const outroCasa = db.usuarios.find((x) => membroCasa(x) && x.id !== u.id);
       $('#n-para').innerHTML = '<option value="">Selecione</option>'
-        + `<optgroup label="Chamado normal (fila do Escritório)">${opcoes(filas)}</optgroup>`
+        + (membroCasa(u) && outroCasa ? `<optgroup label="Pessoal (só Leandro Nascimento e Thais veem)">${opcoes([{ id: UNIDADE_CASA.id, nome: `Pessoal – Casa (vai para ${outroCasa.nome})` }])}</optgroup>` : '')
+        + `<optgroup label="Chamado normal (fila do Escritório → Leandro Cardoso)">${opcoes(filas)}</optgroup>`
         + `<optgroup label="Grupos (um chamado para cada pessoa)">${opcoes(grupos)}</optgroup>`
         + `<optgroup label="Uma pessoa">${opcoes(lista)}</optgroup>`;
       atualizarFormulario();
@@ -584,8 +593,8 @@ function telaNovo() {
       const v = $('#n-para').value, para = lerPara(v).para;
       const todos = para === 'grupo:gerentes' || para === 'grupo:frentistas';
       $('#n-para-info').textContent = todos ? 'A unidade de cada chamado será a da própria pessoa.' : para.startsWith('grupo:') ? 'Cada pessoa do grupo recebe um chamado separado.' : '';
-      if (!para) ehRecorrente = false;
-      $('#n-rec-botao').disabled = !para;
+      if (!para || para === UNIDADE_CASA.id) ehRecorrente = false; // Casa: sem recorrência
+      $('#n-rec-botao').disabled = !para || para === UNIDADE_CASA.id;
       $('#n-rec-dica').hidden = !!para;
       $('#n-rec-botao').setAttribute('aria-pressed', String(ehRecorrente));
       $('#n-rec-botao').className = 'botao ' + (ehRecorrente ? '' : 'secundario');
@@ -626,7 +635,7 @@ function telaNovo() {
       })
       : await executar('abrir', envio, null, (res) => {
         if (res.total > 1) { aviso(`${res.total} chamados abertos, um para cada pessoa do grupo.`); location.hash = '#/chamados'; return; }
-        aviso(`Chamado ${'#' + String(res.numero).padStart(4, '0')} aberto${dados.para ? ' para ' + nomeUsuario(dados.para) : ' e enviado à fila do Escritório'}.`);
+        aviso(`Chamado ${'#' + String(res.numero).padStart(4, '0')} aberto${dados.para === UNIDADE_CASA.id ? ' na fila Pessoal – Casa' : dados.para ? ' para ' + nomeUsuario(dados.para) : ' na fila do Escritório (vai para Leandro Cardoso)'}.`);
         location.hash = '#/chamado/' + res.id;
       });
     if (!r) $('#n-enviar').disabled = false;
@@ -635,6 +644,7 @@ function telaNovo() {
 
 // ===================== Detalhe do chamado =====================
 function responsaveisPossiveis(c) {
+  if (ehCasa(c)) return db.usuarios.filter(membroCasa).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   return db.usuarios.filter((x) => ehRede(x) || x.unidades.includes(c.unidade)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 }
 
@@ -675,7 +685,7 @@ function telaDetalhe(id) {
         ${andar ? `<section class="cartao"><h2>Andamento</h2><form id="form-and" novalidate>
           <div class="grade grade-2">
             <div class="campo"><label for="a-st">Status</label><select id="a-st">${opcoes(STATUS.filter((s) => s !== 'Fechado'), c.status)}</select></div>
-            ${gerir ? `<div class="campo"><label for="a-resp">Responsável</label><select id="a-resp"><option value="">— Fila do Escritório —</option>${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>` : ''}
+            ${gerir ? `<div class="campo"><label for="a-resp">Responsável</label><select id="a-resp">${ehCasa(c) ? '' : '<option value="">— Fila do Escritório (Leandro Cardoso) —</option>'}${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>` : ''}
           </div><button class="botao secundario">Salvar andamento</button><span class="pequeno mudo"> Para fechar, use “Fechar chamado” (exige foto).</span></form></section>` : ''}
         <section class="cartao"><h2>Comentários e tratativa</h2>
           ${c.comentarios.length ? c.comentarios.map((m) => `<div class="comentario"><div class="pequeno mudo">${esc(nomeUsuario(m.usuario))} · ${fmtDataHora(m.em)}</div>${m.texto ? `<div class="texto-livre">${esc(m.texto)}</div>` : ''}${blocoAnexos(m.anexos)}</div>`).join('') : '<p class="mudo">Nenhum comentário.</p>'}
@@ -784,7 +794,7 @@ function janelaReabrir(c) {
   abrirJanela(`Reabrir ${numeroChamado(c)}`, `
     <p class="mudo pequeno">Use quando o chamado foi fechado por engano. Ele volta como <strong>Aberto</strong>, com o prazo original${new Date(c.prazoEm) < new Date() ? ' (já vencido: vai aparecer EM ATRASO)' : ''}. A solução e as fotos do fechamento ficam guardadas nos comentários. Quem abriu, o responsável e quem fechou são avisados.</p>
     <div class="campo"><label for="ra-mot">Motivo da reabertura <span class="obrig">*</span></label><textarea id="ra-mot" maxlength="1000" placeholder="Ex.: o problema continua; foto não mostra o serviço feito"></textarea></div>
-    <div class="campo"><label for="ra-resp">Responsável</label><select id="ra-resp"><option value="">— Fila do Escritório —</option>${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>
+    <div class="campo"><label for="ra-resp">Responsável</label><select id="ra-resp">${ehCasa(c) ? '' : '<option value="">— Fila do Escritório (Leandro Cardoso) —</option>'}${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>
     <div class="erro-campo" id="ra-erro"></div>`, {
     textoOk: 'Reabrir chamado',
     aoConfirmar: async () => {
