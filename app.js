@@ -66,7 +66,7 @@ async function api(acao, dados = {}, { mostrar = true, texto } = {}) {
       body: JSON.stringify(Object.assign({ acao, token: token() }, dados)),
     });
     const res = await r.json();
-    if (res.sessaoExpirada) { guardarToken(''); db = null; location.hash = '#/login'; throw new Error(res.erro); }
+    if (res.sessaoExpirada) { guardarToken(''); db = null; esquecerDadosLocais(); location.hash = '#/login'; throw new Error(res.erro); }
     if (res.trocarSenha && acao !== 'login') { location.hash = '#/senha'; throw new Error(res.erro); }
     if (!res.ok) throw new Error(res.erro || 'Erro no servidor.');
     return res;
@@ -78,7 +78,27 @@ async function api(acao, dados = {}, { mostrar = true, texto } = {}) {
 
 // ===================== Dados em memória (vindos do servidor) =====================
 let db = null;
-async function recarregar(texto) { db = await api('dados', {}, { texto }); return db; }
+async function recarregar(texto, mostrar = true) { db = await api('dados', {}, { texto, mostrar }); guardarDadosLocais(); return db; }
+
+// 30/11/2026 (desempenho): os últimos dados ficam guardados no aparelho. Ao abrir, a tela aparece na hora com eles
+// e o sistema atualiza por trás. Só vale para o mesmo login (token); sair do sistema apaga.
+const CHAVE_DADOS = 'chamados_dados_v1';
+function guardarDadosLocais() {
+  try { const d = Object.assign({}, db, { notificacoes: [] }); localStorage.setItem(CHAVE_DADOS, JSON.stringify({ token: token(), em: Date.now(), db: d })); } catch (e) { /* sem espaço ou sem armazenamento */ }
+}
+function dadosLocais() {
+  try { const o = JSON.parse(localStorage.getItem(CHAVE_DADOS) || 'null'); return o && o.token === token() && o.db ? o.db : null; } catch (e) { return null; }
+}
+function esquecerDadosLocais() { try { localStorage.removeItem(CHAVE_DADOS); } catch (e) { /* ok */ } }
+/** Atualiza por trás depois de abrir com os dados guardados; redesenha só se ninguém estiver digitando. */
+async function atualizarPorTras() {
+  try { await recarregar('', false); } catch (e) { return; }
+  const ativo = document.activeElement;
+  const digitando = ativo && /^(INPUT|TEXTAREA|SELECT)$/.test(ativo.tagName);
+  const janela = document.querySelector('.janela-fundo, dialog[open], .modal');
+  const rota = location.hash.replace(/^#\/?/, '').split('/')[0];
+  if (!digitando && !janela && ['painel', 'chamados', 'chamado', 'recorrencias', 'recorrencia', ''].includes(rota)) rotear();
+}
 
 // 30/11/2026: fila "Pessoal – Casa" (só Leandro Nascimento e Thais; o servidor esconde dos demais)
 const UNIDADE_CASA = { id: 'casa', nome: 'Pessoal – Casa' };
@@ -143,8 +163,15 @@ const paraEnvio = (lista) => lista.map((a) => ({ nome: a.nome, dataUrl: a.dataUr
 // Fotos e anexos salvos no servidor: carregados sob demanda e guardados em memória
 const cacheFotos = new Map();
 const miniaturas = (ids) => `<div class="fotos">${(ids || []).map((id, i) => `<button type="button" data-foto-id="${esc(id)}" aria-label="Abrir anexo ${i + 1}"><span class="mudo pequeno">…</span></button>`).join('')}</div>`;
+const CACHE_FOTOS = 'chamados-fotos-v1'; // 30/11/2026: fotos já vistas não são baixadas de novo
 async function obterFoto(id) {
-  if (!cacheFotos.has(id)) cacheFotos.set(id, api('foto', { fotoId: id }, { mostrar: false }));
+  if (!cacheFotos.has(id)) cacheFotos.set(id, (async () => {
+    const chave = location.origin + '/__foto/' + encodeURIComponent(id);
+    try { const c = await caches.open(CACHE_FOTOS); const m = await c.match(chave); if (m) return await m.json(); } catch (e) { /* sem Cache Storage */ }
+    const r = await api('foto', { fotoId: id }, { mostrar: false });
+    try { const c = await caches.open(CACHE_FOTOS); await c.put(chave, new Response(JSON.stringify({ dataUrl: r.dataUrl, nome: r.nome, tipo: r.tipo }), { headers: { 'Content-Type': 'application/json' } })); } catch (e) { /* ok */ }
+    return r;
+  })());
   return cacheFotos.get(id);
 }
 function baixar(dataUrl, nome) { const a = document.createElement('a'); a.href = dataUrl; a.download = nome || 'anexo'; document.body.appendChild(a); a.click(); a.remove(); }
@@ -194,8 +221,8 @@ const opcoes = (lista, sel) => lista.map((o) => {
 /** Executa uma ação no servidor, recarrega os dados e redesenha. Devolve false se falhou. */
 async function executar(acao, dados, msgOk, depois) {
   try {
-    const r = await api(acao, dados, { texto: 'Salvando…' });
-    await recarregar('Atualizando…');
+    const r = await api(acao, Object.assign({}, dados, { comDados: true }), { texto: 'Salvando…' });
+    if (r.dados) { db = r.dados; guardarDadosLocais(); } else await recarregar('Atualizando…'); // 30/11/2026: uma chamada só
     if (msgOk) aviso(msgOk);
     if (depois) depois(r); else rotear();
     return r;
@@ -246,7 +273,7 @@ function moldura(rota, html) {
       <div><main class="conteudo">${html}</main>
       <footer class="rodape"><span>Posto do Pescador – Rede · Chamados</span><span>${db.modoEnvio === 'real' ? '' : 'E-mails em modo ' + esc(db.modoEnvio)}</span></footer></div>
     </div>`;
-  $('#sair').onclick = async () => { try { await api('logout', {}, { mostrar: false }); } catch (e) { /* sai mesmo assim */ } guardarToken(''); db = null; location.hash = '#/login'; };
+  $('#sair').onclick = async () => { try { await api('logout', {}, { mostrar: false }); } catch (e) { /* sai mesmo assim */ } guardarToken(''); db = null; esquecerDadosLocais(); location.hash = '#/login'; };
   carregarMiniaturas();
 }
 
@@ -891,9 +918,13 @@ function exportarCSV(lista) {
 // ===================== Notificações (registro do servidor) =====================
 const filtroNotif = { canal: '', busca: '' };
 
-function telaNotificacoes() {
+async function telaNotificacoes() {
   const u = sessao();
   if (!ehRede(u)) { location.hash = '#/chamados'; return; }
+  if (!db.notificacoesCarregadas) { // 30/11/2026: as notificações não vêm mais em todo carregamento
+    try { db.notificacoes = (await api('notificacoes', {}, { texto: 'Carregando notificações…' })).notificacoes; db.notificacoesCarregadas = true; }
+    catch (e) { aviso(e.message, true); return; }
+  }
   const b = normaliza(filtroNotif.busca);
   const lista = db.notificacoes.filter((n) => (!filtroNotif.canal || n.canal === filtroNotif.canal)
     && (!b || normaliza(`${n.assunto} ${nomeUsuario(n.para)} ${n.endereco}`).includes(b)))
@@ -1155,6 +1186,7 @@ async function rotear() {
   if (!token()) { if (rota !== 'login') { location.hash = '#/login'; return; } telaLogin(); return; }
   if (rota === 'login') { location.hash = '#/chamados'; return; }
   if (rota === 'senha') { telaSenha(); return; }
+  if (!db && dadosLocais()) { db = dadosLocais(); setTimeout(atualizarPorTras, 0); }
   if (!db) {
     try { await recarregar(); } catch (e) {
       if (location.hash.startsWith('#/senha') || location.hash.startsWith('#/login')) return;
