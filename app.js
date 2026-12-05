@@ -446,7 +446,9 @@ function telaPainel() {
 }
 
 // ===================== Lista de chamados =====================
-const filtroLista = { status: 'pendentes', unidade: '', setor: '', prioridade: '', busca: '' };
+const filtroLista = { status: 'pendentes', unidade: '', setor: '', prioridade: '', busca: '', fechDe: '', fechAte: '' };
+// 05/12/2026: dia local (aaaa-mm-dd) de uma data ISO, para o filtro "Fechado de / até"
+const diaLocalISO = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${dois(d.getMonth() + 1)}-${dois(d.getDate())}`; };
 
 function filtrarChamados(lista, f) {
   const b = normaliza(f.busca);
@@ -456,6 +458,7 @@ function filtrarChamados(lista, f) {
     && (!f.unidade || c.unidade === f.unidade)
     && (!f.setor || c.setor === f.setor)
     && (!f.prioridade || c.prioridade === f.prioridade)
+    && (!(f.fechDe || f.fechAte) || (c.fechadoEm && (!f.fechDe || diaLocalISO(c.fechadoEm) >= f.fechDe) && (!f.fechAte || diaLocalISO(c.fechadoEm) <= f.fechAte)))
     && (!b || normaliza(`${numeroChamado(c)} ${c.titulo} ${c.descricao}`).includes(b)));
 }
 
@@ -471,12 +474,17 @@ const COLUNAS_LISTA = [
   { id: 'status', nome: 'Status', valor: (c) => STATUS.indexOf(c.status) },
   { id: 'abertoEm', nome: 'Aberto em', valor: (c) => new Date(c.abertoEm).getTime() },
   { id: 'prazoEm', nome: 'Prazo', valor: (c) => (c.status === 'Fechado' ? Infinity : new Date(c.prazoEm).getTime()) },
+  { id: 'fechadoEm', nome: 'Fechado em', valor: (c) => (c.status === 'Fechado' && c.fechadoEm ? new Date(c.fechadoEm).getTime() : null) }, // 05/12/2026
   { id: 'responsavel', nome: 'Responsável', valor: (c) => normaliza(c.responsavel ? nomeUsuario(c.responsavel) : '') },
 ];
 function ordenarLista(lista) {
   const col = COLUNAS_LISTA.find((x) => x.id === ordemLista.coluna) || COLUNAS_LISTA[6];
   const s = ordemLista.crescente ? 1 : -1;
-  return lista.slice().sort((a, b) => { const va = col.valor(a), vb = col.valor(b); return (va < vb ? -1 : va > vb ? 1 : Number(a.numero) - Number(b.numero)) * s; });
+  return lista.slice().sort((a, b) => {
+    const va = col.valor(a), vb = col.valor(b);
+    if (va === null || vb === null) return va === vb ? Number(a.numero) - Number(b.numero) : va === null ? 1 : -1; // vazio sempre no fim
+    return (va < vb ? -1 : va > vb ? 1 : Number(a.numero) - Number(b.numero)) * s;
+  });
 }
 
 function telaChamados() {
@@ -494,17 +502,25 @@ function telaChamados() {
       <div class="campo"><label for="f-un">Unidade</label><select id="f-un"><option value="">Todas</option>${opcoes(unidadesDo(u).map(unidade), filtroLista.unidade)}</select></div>
       <div class="campo"><label for="f-se">Setor</label><select id="f-se"><option value="">Todos</option>${opcoes(db.setores, filtroLista.setor)}</select></div>
       <div class="campo"><label for="f-pr">Prioridade</label><select id="f-pr"><option value="">Todas</option>${opcoes(PRIORIDADES, filtroLista.prioridade)}</select></div>
+      <div class="campo"><label for="f-fd">Fechado de</label><input type="date" id="f-fd" value="${esc(filtroLista.fechDe)}"></div>
+      <div class="campo"><label for="f-fa">Fechado até</label><input type="date" id="f-fa" value="${esc(filtroLista.fechAte)}"></div>
       <div class="campo"><label for="f-bu">Buscar</label><input type="search" id="f-bu" value="${esc(filtroLista.busca)}" placeholder="Número, título ou descrição"></div>
     </div>
     <p class="mudo pequeno">${fmtNum(lista.length)} chamado(s)</p>
     ${lista.length ? `
     <div class="tabela-rolagem so-desktop"><table><thead><tr>${cab}</tr></thead><tbody>
-      ${lista.map((c) => `<tr class="clicavel" data-id="${c.id}"><td>${numeroChamado(c)}</td><td>${esc(c.titulo)}</td><td>${esc(nomeUnidade(c.unidade))}</td><td>${esc(nomeSetor(c.setor))}</td><td>${seloPrior(c.prioridade)}</td><td>${seloStatus(c.status)} ${seloVencido(c)} ${seloTipo(c)}</td><td>${fmtDataHora(c.abertoEm)}</td><td>${c.status === 'Fechado' ? '—' : fmtDataHora(c.prazoEm)}</td><td>${esc(nomeUsuario(c.responsavel))}</td></tr>`).join('')}
+      ${lista.map((c) => `<tr class="clicavel" data-id="${c.id}"><td>${numeroChamado(c)}</td><td>${esc(c.titulo)}</td><td>${esc(nomeUnidade(c.unidade))}</td><td>${esc(nomeSetor(c.setor))}</td><td>${seloPrior(c.prioridade)}</td><td>${seloStatus(c.status)} ${seloVencido(c)} ${seloTipo(c)}</td><td>${fmtDataHora(c.abertoEm)}</td><td>${c.status === 'Fechado' ? '—' : fmtDataHora(c.prazoEm)}</td><td>${c.status === 'Fechado' && c.fechadoEm ? fmtDataHora(c.fechadoEm) : '—'}</td><td>${esc(nomeUsuario(c.responsavel))}</td></tr>`).join('')}
     </tbody></table></div>
-    <div class="lista-cartoes">${lista.map((c) => `<a class="item-chamado" href="#/chamado/${c.id}"><strong>${numeroChamado(c)} · ${esc(c.titulo)}</strong><span class="mudo pequeno">${esc(nomeUnidade(c.unidade))} · ${esc(nomeSetor(c.setor))} · ${fmtDataHora(c.abertoEm)}</span><div class="linha">${seloPrior(c.prioridade)}${seloStatus(c.status)}${seloVencido(c)}${seloTipo(c)}</div></a>`).join('')}</div>`
+    <div class="lista-cartoes">${lista.map((c) => `<a class="item-chamado" href="#/chamado/${c.id}"><strong>${numeroChamado(c)} · ${esc(c.titulo)}</strong><span class="mudo pequeno">${esc(nomeUnidade(c.unidade))} · ${esc(nomeSetor(c.setor))} · ${fmtDataHora(c.abertoEm)}${c.status === 'Fechado' && c.fechadoEm ? ' · fechado ' + fmtDataHora(c.fechadoEm) : ''}</span><div class="linha">${seloPrior(c.prioridade)}${seloStatus(c.status)}${seloVencido(c)}${seloTipo(c)}</div></a>`).join('')}</div>`
       : '<div class="vazio">Nenhum chamado com esses filtros.</div>'}`);
   const liga = (id, k) => { $(id).onchange = (e) => { filtroLista[k] = e.target.value; telaChamados(); }; };
   liga('#f-st', 'status'); liga('#f-un', 'unidade'); liga('#f-se', 'setor'); liga('#f-pr', 'prioridade');
+  // filtro por data de fechamento: se a Situação estava em "exceto fechados", passa para "Fechado" (senão a lista ficaria vazia)
+  ['#f-fd', '#f-fa'].forEach((id) => { $(id).onchange = (e) => {
+    filtroLista[id === '#f-fd' ? 'fechDe' : 'fechAte'] = e.target.value;
+    if ((filtroLista.fechDe || filtroLista.fechAte) && ['pendentes', 'fila', 'vencidos'].includes(filtroLista.status)) filtroLista.status = 'Fechado';
+    telaChamados();
+  }; });
   $$('[data-ordem]').forEach((b) => b.onclick = () => {
     const col = b.dataset.ordem;
     if (ordemLista.coluna === col) ordemLista.crescente = !ordemLista.crescente;
