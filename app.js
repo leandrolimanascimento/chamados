@@ -84,12 +84,16 @@ async function recarregar(texto, mostrar = true) { db = await api('dados', {}, {
 // e o sistema atualiza por trás. Só vale para o mesmo login (token); sair do sistema apaga.
 const CHAVE_DADOS = 'chamados_dados_v1';
 function guardarDadosLocais() {
-  try { const d = Object.assign({}, db, { notificacoes: [] }); localStorage.setItem(CHAVE_DADOS, JSON.stringify({ token: token(), em: Date.now(), db: d })); } catch (e) { /* sem espaço ou sem armazenamento */ }
+  try { const d = Object.assign({}, db, { notificacoes: [], chamados: (db.chamados || []).filter((c) => c.setor !== 'assedio') }); localStorage.setItem(CHAVE_DADOS, JSON.stringify({ token: token(), em: Date.now(), db: d })); } catch (e) { /* sem espaço ou sem armazenamento */ }
 }
 function dadosLocais() {
   try { const o = JSON.parse(localStorage.getItem(CHAVE_DADOS) || 'null'); return o && o.token === token() && o.db ? o.db : null; } catch (e) { return null; }
 }
-function esquecerDadosLocais() { try { localStorage.removeItem(CHAVE_DADOS); } catch (e) { /* ok */ } }
+function esquecerDadosLocais() {
+  try { localStorage.removeItem(CHAVE_DADOS); } catch (e) { /* ok */ }
+  try { caches.delete('chamados-fotos-v1'); } catch (e) { /* ok */ } // 18/12/2026: sair apaga também as fotos guardadas
+  try { cacheFotos.clear(); } catch (e) { /* ok */ }
+}
 /** Atualiza por trás depois de abrir com os dados guardados; redesenha só se ninguém estiver digitando. */
 async function atualizarPorTras() {
   try { await recarregar('', false); } catch (e) { return; }
@@ -106,6 +110,12 @@ const MEMBROS_CASA = ['leandro lima nascimento', 'thais gomes coutinho'];
 const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const membroCasa = (u) => !!u && MEMBROS_CASA.includes(semAcento(u.nome));
 const ehCasa = (c) => !!c && c.unidade === UNIDADE_CASA.id;
+// 18/12/2026: setor "Assédio" = canal confidencial (só quem abriu e o Leandro Lima Nascimento; o servidor garante)
+const SETOR_ASSEDIO = 'assedio';
+const ehAssedio = (c) => !!c && c.setor === SETOR_ASSEDIO;
+const ehConfidencial = (c) => ehCasa(c) || ehAssedio(c);
+const diretorAssedio = () => db.usuarios.find((x) => semAcento(x.nome) === 'leandro lima nascimento');
+const AVISO_ASSEDIO = '🔒 Canal confidencial: só você e Leandro Lima Nascimento (diretor) verão este registro. Os avisos por e-mail e WhatsApp não mostram o conteúdo, só que há novidade. Foto ou anexo é opcional.';
 const unidade = (id) => (id === UNIDADE_CASA.id ? UNIDADE_CASA : db.unidades.find((u) => u.id === id));
 const setor = (id) => db.setores.find((s) => s.id === id);
 const usuario = (id) => db.usuarios.find((u) => u.id === id);
@@ -163,12 +173,14 @@ const paraEnvio = (lista) => lista.map((a) => ({ nome: a.nome, dataUrl: a.dataUr
 // Fotos e anexos salvos no servidor: carregados sob demanda e guardados em memória
 const cacheFotos = new Map();
 const miniaturas = (ids) => `<div class="fotos">${(ids || []).map((id, i) => `<button type="button" data-foto-id="${esc(id)}" aria-label="Abrir anexo ${i + 1}"><span class="mudo pequeno">…</span></button>`).join('')}</div>`;
+let fotosSemCache = false;
 const CACHE_FOTOS = 'chamados-fotos-v1'; // 30/11/2026: fotos já vistas não são baixadas de novo
 async function obterFoto(id) {
   if (!cacheFotos.has(id)) cacheFotos.set(id, (async () => {
     const chave = location.origin + '/__foto/' + encodeURIComponent(id);
     try { const c = await caches.open(CACHE_FOTOS); const m = await c.match(chave); if (m) return await m.json(); } catch (e) { /* sem Cache Storage */ }
     const r = await api('foto', { fotoId: id }, { mostrar: false });
+    if (fotosSemCache) return r; // 18/12/2026: canal confidencial não deixa foto guardada no aparelho
     try { const c = await caches.open(CACHE_FOTOS); await c.put(chave, new Response(JSON.stringify({ dataUrl: r.dataUrl, nome: r.nome, tipo: r.tipo }), { headers: { 'Content-Type': 'application/json' } })); } catch (e) { /* ok */ }
     return r;
   })());
@@ -568,6 +580,7 @@ function telaNovo() {
         <div class="campo"><label for="n-fim">Fim da recorrência <span class="obrig">*</span></label><input type="date" id="n-fim"></div>
       </div>
       <p class="mudo pequeno" id="n-rec-info" hidden>Cada ocorrência vira um chamado separado (selo “Recorrência”), aberto automaticamente no início do dia de cada data. O prazo conta pela prioridade a partir da abertura, em horas úteis (Alta 24 h, Normal 48 h, Baixa 72 h).</p>` : ''}
+      <p class="faixa-leitura" id="n-assedio" hidden>${AVISO_ASSEDIO}</p>
       <p class="mudo pequeno" id="n-prazo"></p>
       <div class="campo"><label for="n-tit">Título <span class="obrig">*</span></label><input type="text" id="n-tit" maxlength="80" placeholder="Ex.: Bomba 03 com vazamento" required></div>
       <div class="campo"><label for="n-desc">Descrição do problema <span class="obrig">*</span></label><textarea id="n-desc" required placeholder="O que aconteceu, onde, desde quando"></textarea></div>
@@ -599,6 +612,15 @@ function telaNovo() {
       : `Prazo para finalizar: ${PRAZO_HORAS[p]} h úteis (sábados, domingos e feriados nacionais não contam). Depois disso o chamado fica EM ATRASO.`;
   };
   $('#n-pri').onchange = textoPrazo;
+  const assedio = () => $('#n-set').value === SETOR_ASSEDIO;
+  $('#n-set').addEventListener('change', () => {
+    const a = assedio();
+    $('#n-assedio').hidden = !a;
+    ['#n-para', '#n-para-local'].forEach((id) => { const el = $(id); if (el) el.closest('.campo').hidden = a; });
+    ['#n-rec-botao', '#n-rec', '#n-rec-info'].forEach((id) => { const el = $(id); if (el) { const alvo = id === '#n-rec-botao' ? el.closest('.campo') : el; alvo.hidden = a || (id !== '#n-rec-botao' && !recorrente()); } });
+    if (a) ehRecorrente = false;
+    const obrig = $('#n-fotos').closest('.campo').querySelector('.obrig'); obrig.hidden = a || rede;
+  });
   /**
    * Escritorio/Diretoria não escolhem "Unidade": ela sai do "Para quem" (pedido de 16/11/2026).
    * Valores: 'fila:<unidade>' (chamado normal), 'grupo:...' (um chamado por pessoa) ou '<usuário>@<unidade>'.
@@ -655,18 +677,19 @@ function telaNovo() {
   $('#form-novo').onsubmit = async (ev) => {
     ev.preventDefault();
     const dados = { setor: $('#n-set').value, prioridade: $('#n-pri').value, titulo: $('#n-tit').value.trim(), descricao: $('#n-desc').value.trim() };
-    const escolhaPara = rede ? $('#n-para').value : '';
+    const conf = dados.setor === SETOR_ASSEDIO; // canal confidencial: ignora "para quem"
+    const escolhaPara = rede && !conf ? $('#n-para').value : '';
     if (rede) { const p = lerPara(escolhaPara); dados.unidade = p.unidade; if (p.para) dados.para = p.para; } else dados.unidade = $('#n-uni').value;
-    if (direcionaLocal && $('#n-para-local').value) dados.para = $('#n-para-local').value;
+    if (direcionaLocal && !conf && $('#n-para-local').value) dados.para = $('#n-para-local').value;
     const todos = dados.para === 'grupo:gerentes' || dados.para === 'grupo:frentistas';
-    const rec = recorrente();
+    const rec = recorrente() && !conf;
     if (rec) Object.assign(dados, { periodicidade: $('#n-per').value, inicio: $('#n-ini').value, fim: $('#n-fim').value });
     const faltam = [];
-    if (rede && !escolhaPara) faltam.push('para quem');
-    else if (!dados.unidade && !todos) faltam.push('unidade'); if (!dados.setor) faltam.push('setor'); if (!dados.prioridade) faltam.push('prioridade');
+    if (rede && !conf && !escolhaPara) faltam.push('para quem');
+    else if (!dados.unidade && !todos && !(rede && conf)) faltam.push('unidade'); if (!dados.setor) faltam.push('setor'); if (!dados.prioridade) faltam.push('prioridade');
     if (!dados.titulo) faltam.push('título'); if (!dados.descricao) faltam.push('descrição');
     if (rec) { if (!dados.periodicidade) faltam.push('periodicidade'); if (!dados.inicio) faltam.push('primeira ocorrência'); if (!dados.fim) faltam.push('fim da recorrência'); }
-    if (!rede && !fotos.length) { faltam.push('foto ou anexo'); $('#n-fotos-erro').textContent = 'Trava: nenhum chamado é aberto sem foto ou anexo.'; }
+    if (!rede && !conf && !fotos.length) { faltam.push('foto ou anexo'); $('#n-fotos-erro').textContent = 'Trava: nenhum chamado é aberto sem foto ou anexo.'; }
     if (faltam.length) { $('#n-erro').textContent = 'Preencha: ' + faltam.join(', ') + '.'; return; }
     if (rec && dados.fim < dados.inicio) { $('#n-erro').textContent = 'O fim da recorrência deve ser igual ou depois da primeira ocorrência.'; return; }
     $('#n-enviar').disabled = true;
@@ -678,6 +701,7 @@ function telaNovo() {
       })
       : await executar('abrir', envio, null, (res) => {
         if (res.total > 1) { aviso(`${res.total} chamados abertos, um para cada pessoa do grupo.`); location.hash = '#/chamados'; return; }
+        if (conf) { aviso(`Registro confidencial ${'#' + String(res.numero).padStart(4, '0')} aberto. Só você e Leandro Lima Nascimento têm acesso.`); location.hash = '#/chamado/' + res.id; return; }
         aviso(`Chamado ${'#' + String(res.numero).padStart(4, '0')} aberto${dados.para === UNIDADE_CASA.id ? ' na fila Pessoal – Casa' : dados.para ? ' para ' + nomeUsuario(dados.para) : ' na fila do Escritório (vai para Leandro Cardoso)'}.`);
         location.hash = '#/chamado/' + res.id;
       });
@@ -687,6 +711,7 @@ function telaNovo() {
 
 // ===================== Detalhe do chamado =====================
 function responsaveisPossiveis(c) {
+  if (ehAssedio(c)) return [diretorAssedio()].filter(Boolean);
   if (ehCasa(c)) return db.usuarios.filter(membroCasa).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   return db.usuarios.filter((x) => ehRede(x) || x.unidades.includes(c.unidade)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 }
@@ -700,11 +725,12 @@ function telaDetalhe(id) {
   const fechar = podeFechar(u, c);
   const rec = c.recorrencia ? (db.recorrencias || []).find((r) => r.id === c.recorrencia) : null;
   const encerrarRec = rec && rec.ativa && ehRede(u);
-  const reabrir = c.status === 'Fechado' && ehRede(u); // 23/11/2026: Diretoria/Escritório reabrem chamado fechado por engano
+  fotosSemCache = ehAssedio(c);
+  const reabrir = c.status === 'Fechado' && (ehAssedio(c) ? !!diretorAssedio() && diretorAssedio().id === u.id : ehRede(u)); // 23/11/2026: Diretoria/Escritório reabrem chamado fechado por engano
   const anexos = [];
   moldura('chamados', `
     <div class="cabecalho-pagina"><div><p class="mudo"><a href="#/chamados">← Chamados</a></p><h1>${numeroChamado(c)} · ${esc(c.titulo)}</h1>
-      <div class="acoes">${seloStatus(c.status)}${seloPrior(c.prioridade)}${seloVencido(c)}${seloTipo(c)}</div></div>
+      <div class="acoes">${seloStatus(c.status)}${seloPrior(c.prioridade)}${seloVencido(c)}${seloTipo(c)}</div>${ehAssedio(c) ? '<p class="faixa-leitura" style="margin-top:8px">🔒 Registro confidencial (setor Assédio): só quem abriu e Leandro Lima Nascimento têm acesso.</p>' : ''}</div>
       <div class="acoes">${encerrarRec ? '<button class="botao secundario" id="b-enc-rec">Encerrar recorrência</button>' : ''}${gerir ? '<button class="botao secundario" id="b-reclass">Reclassificar</button>' : ''}${fechar ? '<button class="botao" id="b-fechar">Fechar chamado</button>' : ''}${reabrir ? '<button class="botao secundario" id="b-reabrir">↩ Reabrir chamado</button>' : ''}</div></div>
     <div class="grade grade-2">
       <section class="cartao">
@@ -728,7 +754,7 @@ function telaDetalhe(id) {
         ${andar ? `<section class="cartao"><h2>Andamento</h2><form id="form-and" novalidate>
           <div class="grade grade-2">
             <div class="campo"><label for="a-st">Status</label><select id="a-st">${opcoes(STATUS.filter((s) => s !== 'Fechado'), c.status)}</select></div>
-            ${gerir ? `<div class="campo"><label for="a-resp">Responsável</label><select id="a-resp">${ehCasa(c) ? '' : '<option value="">— Fila do Escritório (Leandro Cardoso) —</option>'}${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>` : ''}
+            ${gerir ? `<div class="campo"><label for="a-resp">Responsável</label><select id="a-resp">${ehConfidencial(c) ? '' : '<option value="">— Fila do Escritório (Leandro Cardoso) —</option>'}${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>` : ''}
           </div><button class="botao secundario">Salvar andamento</button><span class="pequeno mudo"> Para fechar, use “Fechar chamado”${ehCasa(c) ? '' : ' (exige foto)'}.</span></form></section>` : ''}
         <section class="cartao"><h2>Comentários e tratativa</h2>
           ${c.comentarios.length ? c.comentarios.map((m) => `<div class="comentario"><div class="pequeno mudo">${esc(nomeUsuario(m.usuario))} · ${fmtDataHora(m.em)}</div>${m.texto ? `<div class="texto-livre">${esc(m.texto)}</div>` : ''}${blocoAnexos(m.anexos)}</div>`).join('') : '<p class="mudo">Nenhum comentário.</p>'}
@@ -820,7 +846,7 @@ function janelaReclassificar(c) {
   abrirJanela(`Reclassificar ${numeroChamado(c)}`, `
     <p class="mudo pequeno">A alteração fica registrada no histórico com seu nome, data e hora. Mudar a prioridade recalcula o prazo a partir da abertura.</p>
     <div class="campo"><label for="r-uni">Unidade</label><select id="r-uni">${opcoes(unis.map(unidade), c.unidade)}</select></div>
-    <div class="campo"><label for="r-set">Setor</label><select id="r-set">${opcoes(db.setores, c.setor)}</select></div>
+    <div class="campo"><label for="r-set">Setor</label><select id="r-set">${opcoes(db.setores.filter((x) => (x.id === SETOR_ASSEDIO) === ehAssedio(c)), c.setor)}</select></div>
     <div class="campo"><label for="r-pri">Prioridade</label><select id="r-pri">${opcoes(PRIORIDADES, c.prioridade)}</select></div>
     <div class="campo"><label for="r-mot">Motivo (opcional)</label><input type="text" id="r-mot" maxlength="140"></div>`, {
     textoOk: 'Reclassificar',
@@ -837,7 +863,7 @@ function janelaReabrir(c) {
   abrirJanela(`Reabrir ${numeroChamado(c)}`, `
     <p class="mudo pequeno">Use quando o chamado foi fechado por engano. Ele volta como <strong>Aberto</strong>, com o prazo original${new Date(c.prazoEm) < new Date() ? ' (já vencido: vai aparecer EM ATRASO)' : ''}. A solução e as fotos do fechamento ficam guardadas nos comentários. Quem abriu, o responsável e quem fechou são avisados.</p>
     <div class="campo"><label for="ra-mot">Motivo da reabertura <span class="obrig">*</span></label><textarea id="ra-mot" maxlength="1000" placeholder="Ex.: o problema continua; foto não mostra o serviço feito"></textarea></div>
-    <div class="campo"><label for="ra-resp">Responsável</label><select id="ra-resp">${ehCasa(c) ? '' : '<option value="">— Fila do Escritório (Leandro Cardoso) —</option>'}${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>
+    <div class="campo"><label for="ra-resp">Responsável</label><select id="ra-resp">${ehConfidencial(c) ? '' : '<option value="">— Fila do Escritório (Leandro Cardoso) —</option>'}${opcoes(responsaveisPossiveis(c), c.responsavel)}</select></div>
     <div class="erro-campo" id="ra-erro"></div>`, {
     textoOk: 'Reabrir chamado',
     aoConfirmar: async () => {
@@ -859,17 +885,17 @@ function janelaFechar(c) {
     textoOk: 'Fechar chamado',
     aoAbrir: () => {
       ligarAnexos('f-fotos', fotos);
-      if (ehCasa(c)) { // Pessoal – Casa: foto/anexo opcional (30/11/2026)
+      if (ehConfidencial(c)) { // Pessoal – Casa (30/11) e Assédio (18/12/2026): foto/anexo opcional
         const campo = $('#f-fotos').closest('.campo');
         campo.querySelector('.obrig').hidden = true;
-        campo.querySelector('.pequeno.mudo').textContent = 'Opcional na fila Pessoal – Casa (até 5 itens, 5 MB cada). Câmera, Galeria/Imagem ou Arquivo.';
+        campo.querySelector('.pequeno.mudo').textContent = `Opcional ${ehAssedio(c) ? 'no canal confidencial' : 'na fila Pessoal – Casa'} (até 5 itens, 5 MB cada). Câmera, Galeria/Imagem ou Arquivo.`;
       }
     },
     aoConfirmar: async () => {
       const sol = $('#f-sol').value.trim(), res = $('#f-res').value;
       const faltam = [];
       if (!sol) faltam.push('descrição da solução'); if (!res) faltam.push('resultado final');
-      if (!fotos.length && !ehCasa(c)) { faltam.push('foto ou anexo'); $('#f-fotos-erro').textContent = 'Trava: nenhum chamado é fechado sem foto ou anexo.'; }
+      if (!fotos.length && !ehConfidencial(c)) { faltam.push('foto ou anexo'); $('#f-fotos-erro').textContent = 'Trava: nenhum chamado é fechado sem foto ou anexo.'; }
       if (faltam.length) { $('#f-erro').textContent = 'Preencha: ' + faltam.join(', ') + '.'; return false; }
       const r = await executar('fechar', { id: c.id, solucao: sol, resultado: res, fotos: paraEnvio(fotos) }, `Chamado ${numeroChamado(c)} fechado.`, () => telaDetalhe(c.id));
       return r !== false;
@@ -1158,7 +1184,7 @@ function janelaEditarRecorrencia(r) {
     <div class="campo"><label for="e-desc">Descrição</label><textarea id="e-desc">${esc(r.descricao)}</textarea></div>
     <div class="campo"><label for="e-para">Para quem</label><select id="e-para">${opcoes(pessoas, `${r.para}@${r.unidade}`)}</select></div>
     <div class="grade grade-2">
-      <div class="campo"><label for="e-set">Setor</label><select id="e-set">${opcoes(db.setores, r.setor)}</select></div>
+      <div class="campo"><label for="e-set">Setor</label><select id="e-set">${opcoes(db.setores.filter((x) => x.id !== SETOR_ASSEDIO), r.setor)}</select></div>
       <div class="campo"><label for="e-pri">Prioridade</label><select id="e-pri">${opcoes(PRIORIDADES, r.prioridade)}</select></div>
       <div class="campo"><label for="e-per">Periodicidade</label><select id="e-per">${opcoes(PERIODICIDADES, r.periodicidade)}</select></div>
       <div class="campo"><label for="e-ativa">Situação</label><select id="e-ativa">${opcoes([{ id: 'true', nome: 'Ativa' }, { id: 'false', nome: 'Encerrada (não abre mais)' }], String(r.ativa))}</select></div>
