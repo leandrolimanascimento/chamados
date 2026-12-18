@@ -115,7 +115,7 @@ const SETOR_ASSEDIO = 'assedio';
 const ehAssedio = (c) => !!c && c.setor === SETOR_ASSEDIO;
 const ehConfidencial = (c) => ehCasa(c) || ehAssedio(c);
 const diretorAssedio = () => db.usuarios.find((x) => semAcento(x.nome) === 'leandro lima nascimento');
-const AVISO_ASSEDIO = '🔒 Canal confidencial: só você e Leandro Lima Nascimento (diretor) verão este registro. Os avisos por e-mail e WhatsApp não mostram o conteúdo, só que há novidade. Foto ou anexo é opcional.';
+const AVISO_ASSEDIO = '🔒 Canal confidencial: só você e Leandro Lima Nascimento (diretor) verão este registro. Os avisos por e-mail e WhatsApp não mostram o conteúdo, só que há novidade. Foto ou anexo é obrigatório na abertura.';
 const unidade = (id) => (id === UNIDADE_CASA.id ? UNIDADE_CASA : db.unidades.find((u) => u.id === id));
 const setor = (id) => db.setores.find((s) => s.id === id);
 const usuario = (id) => db.usuarios.find((u) => u.id === id);
@@ -619,7 +619,7 @@ function telaNovo() {
     ['#n-para', '#n-para-local'].forEach((id) => { const el = $(id); if (el) el.closest('.campo').hidden = a; });
     ['#n-rec-botao', '#n-rec', '#n-rec-info'].forEach((id) => { const el = $(id); if (el) { const alvo = id === '#n-rec-botao' ? el.closest('.campo') : el; alvo.hidden = a || (id !== '#n-rec-botao' && !recorrente()); } });
     if (a) ehRecorrente = false;
-    const obrig = $('#n-fotos').closest('.campo').querySelector('.obrig'); obrig.hidden = a || rede;
+    const obrig = $('#n-fotos').closest('.campo').querySelector('.obrig'); obrig.hidden = a ? false : rede; // Assédio: obrigatório para todos
   });
   /**
    * Escritorio/Diretoria não escolhem "Unidade": ela sai do "Para quem" (pedido de 16/11/2026).
@@ -689,7 +689,7 @@ function telaNovo() {
     else if (!dados.unidade && !todos && !(rede && conf)) faltam.push('unidade'); if (!dados.setor) faltam.push('setor'); if (!dados.prioridade) faltam.push('prioridade');
     if (!dados.titulo) faltam.push('título'); if (!dados.descricao) faltam.push('descrição');
     if (rec) { if (!dados.periodicidade) faltam.push('periodicidade'); if (!dados.inicio) faltam.push('primeira ocorrência'); if (!dados.fim) faltam.push('fim da recorrência'); }
-    if (!rede && !conf && !fotos.length) { faltam.push('foto ou anexo'); $('#n-fotos-erro').textContent = 'Trava: nenhum chamado é aberto sem foto ou anexo.'; }
+    if ((conf || !rede) && !fotos.length) { faltam.push('foto ou anexo'); $('#n-fotos-erro').textContent = 'Trava: nenhum chamado é aberto sem foto ou anexo.'; }
     if (faltam.length) { $('#n-erro').textContent = 'Preencha: ' + faltam.join(', ') + '.'; return; }
     if (rec && dados.fim < dados.inicio) { $('#n-erro').textContent = 'O fim da recorrência deve ser igual ou depois da primeira ocorrência.'; return; }
     $('#n-enviar').disabled = true;
