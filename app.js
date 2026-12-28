@@ -17,9 +17,7 @@ const STATUS = ['Aberto', 'Em andamento', 'Aguardando terceiro', 'Fechado'];
 const RESULTADOS = ['Resolvido', 'Resolvido parcialmente', 'Não procede'];
 const PERIODICIDADES = ['Diária', 'Semanal', 'Quinzenal', 'Mensal', 'Anual'];
 const PERFIS_DESTINO = ['Gerente', 'Frentista'];
-const MAX_FOTOS = 5;
-const MAX_ANEXOS = 5;
-const MAX_ANEXO_BYTES = 5 * 1024 * 1024;
+const MAX_ANEXO_BYTES = 30 * 1024 * 1024; // 28/12/2026: quantidade sem limite; 30 MB por arquivo (teto do Google)
 const FOTO_LADO_MAX = 1024;
 const COR_UNIDADE = { sjb: 'var(--cor-sjb)', lza: 'var(--cor-lza)', aru: 'var(--cor-aru)' };
 
@@ -164,24 +162,51 @@ function lerFoto(arquivo) {
 function campoFotos(idCampo, rotulo) {
   return `<div class="campo"><span class="rotulo">${esc(rotulo)} <span class="obrig">*</span></span>
     <div class="fotos" id="${idCampo}"></div>
-    <span class="pequeno mudo">Pelo menos 1 foto ou arquivo (até ${MAX_FOTOS}, 5 MB cada). No celular: “Câmera” tira a foto na hora e “Galeria” escolhe uma foto salva. No computador: “Imagem” abre o explorador de arquivos. “Arquivo” aceita PDF, planilha ou qualquer outro tipo.</span>
+    <span class="pequeno mudo">Pelo menos 1 foto ou arquivo (sem limite de quantidade, até 30 MB cada). No celular: “Câmera” tira a foto na hora e “Galeria” escolhe uma foto salva. No computador: “Imagem” abre o explorador de arquivos. “Arquivo” aceita PDF, planilha ou qualquer outro tipo.</span>
     <span class="erro-campo" id="${idCampo}-erro"></span></div>`;
 }
-/** Lista para enviar ao servidor: [{ nome, dataUrl }]. */
-const paraEnvio = (lista) => lista.map((a) => ({ nome: a.nome, dataUrl: a.dataUrl }));
+/**
+ * Envia os anexos um a um (3 por vez) e devolve as referências para abrir/comentar/fechar (28/12/2026).
+ * Se cair a internet no meio, o que já subiu fica marcado (a.ref) e não sobe de novo. Devolve null se falhou.
+ */
+async function paraEnvio(lista) {
+  lista = lista.slice(); // o que for anexado durante o envio não entra pela metade
+  const fila = lista.filter((a) => !a.ref), total = fila.length;
+  let feitos = 0, erro = null;
+  const mostrar = () => carregando(true, `Enviando anexos… ${feitos} de ${total}`);
+  const enviar = async () => {
+    while (fila.length && !erro) {
+      const a = fila.shift();
+      for (let t = 1; !a.ref && !erro; t++) {
+        try { a.ref = (await api('enviarAnexo', { nome: a.nome, dataUrl: a.dataUrl || await lerArquivo(a.arquivo) }, { mostrar: false })).ref; }
+        catch (e) { if (t >= 3 || !db) erro = e; else await new Promise((ok) => setTimeout(ok, 1500 * t)); }
+      }
+      feitos++; if (!erro) mostrar();
+    }
+  };
+  if (total) { mostrar(); try { await Promise.all([enviar(), enviar(), enviar()]); } finally { carregando(false); } }
+  if (erro) { aviso('Anexos não enviados: ' + erro.message + ' Tente de novo: o que já subiu não é reenviado.', true); return null; }
+  return lista.map((a) => ({ ref: a.ref }));
+}
 
 // Fotos e anexos salvos no servidor: carregados sob demanda e guardados em memória
 const cacheFotos = new Map();
 const miniaturas = (ids) => `<div class="fotos">${(ids || []).map((id, i) => `<button type="button" data-foto-id="${esc(id)}" aria-label="Abrir anexo ${i + 1}"><span class="mudo pequeno">…</span></button>`).join('')}</div>`;
+// Chamado com muitos anexos: baixa 4 por vez (o servidor do Google atende no máximo 30 chamadas ao mesmo tempo, de todos)
+let baixando = 0; const filaBaixar = [];
+async function naFila(fn) {
+  if (baixando >= 4) await new Promise((ok) => filaBaixar.push(ok)); else baixando++;
+  try { return await fn(); } finally { const prox = filaBaixar.shift(); if (prox) prox(); else baixando--; }
+}
 let fotosSemCache = false;
 const CACHE_FOTOS = 'chamados-fotos-v1'; // 30/11/2026: fotos já vistas não são baixadas de novo
 async function obterFoto(id) {
   if (!cacheFotos.has(id)) cacheFotos.set(id, (async () => {
     const chave = location.origin + '/__foto/' + encodeURIComponent(id);
     try { const c = await caches.open(CACHE_FOTOS); const m = await c.match(chave); if (m) return await m.json(); } catch (e) { /* sem Cache Storage */ }
-    const r = await api('foto', { fotoId: id }, { mostrar: false });
+    const r = await naFila(() => api('foto', { fotoId: id, miniatura: true }, { mostrar: false }));
     if (fotosSemCache) return r; // 18/12/2026: canal confidencial não deixa foto guardada no aparelho
-    try { const c = await caches.open(CACHE_FOTOS); await c.put(chave, new Response(JSON.stringify({ dataUrl: r.dataUrl, nome: r.nome, tipo: r.tipo }), { headers: { 'Content-Type': 'application/json' } })); } catch (e) { /* ok */ }
+    try { const c = await caches.open(CACHE_FOTOS); await c.put(chave, new Response(JSON.stringify({ dataUrl: r.dataUrl, nome: r.nome, tipo: r.tipo, semConteudo: r.semConteudo }), { headers: { 'Content-Type': 'application/json' } })); } catch (e) { /* ok */ }
     return r;
   })());
   return cacheFotos.get(id);
@@ -191,10 +216,13 @@ function carregarMiniaturas() {
   $$('[data-foto-id]').forEach(async (b) => {
     let r;
     try { r = await obterFoto(b.dataset.fotoId); } catch (e) { b.innerHTML = '<span class="mudo pequeno">erro</span>'; cacheFotos.delete(b.dataset.fotoId); return; }
-    const imagem = /^data:image\//.test(r.dataUrl);
+    const imagem = /^data:image\//.test(r.dataUrl || '');
     b.innerHTML = imagem ? `<img src="${r.dataUrl}" alt="">` : `<span class="pequeno" style="padding:6px;word-break:break-all">📎 ${esc(r.nome || 'anexo')}</span>`;
     b.title = r.nome || '';
-    b.onclick = () => (imagem ? verFoto(r.dataUrl) : baixar(r.dataUrl, r.nome));
+    b.onclick = async () => {
+      if (imagem) { verFoto(r.dataUrl); return; }
+      try { const c = r.semConteudo ? await api('foto', { fotoId: b.dataset.fotoId }, { texto: 'Baixando…' }) : r; baixar(c.dataUrl, r.nome); } catch (e) { aviso(e.message, true); }
+    };
   });
 }
 function verFoto(src) {
@@ -591,7 +619,7 @@ function telaNovo() {
   ligarAnexos('n-fotos', fotos);
   if (rede) { // Escritorio/Diretoria abrem sem foto (decidido em 16/11/2026)
     $('#n-fotos').closest('.campo').querySelector('.obrig').hidden = true;
-    $('#n-fotos').closest('.campo').querySelector('.pequeno.mudo').textContent = `Opcional para Escritório e Diretoria (até ${MAX_FOTOS} itens, 5 MB cada). No celular: “Câmera” tira a foto na hora e “Galeria” escolhe uma foto salva. No computador: “Imagem” abre o explorador de arquivos. “Arquivo” aceita PDF, planilha ou qualquer outro tipo.`;
+    $('#n-fotos').closest('.campo').querySelector('.pequeno.mudo').textContent = `Opcional para Escritório e Diretoria (sem limite de quantidade, até 30 MB cada). No celular: “Câmera” tira a foto na hora e “Galeria” escolhe uma foto salva. No computador: “Imagem” abre o explorador de arquivos. “Arquivo” aceita PDF, planilha ou qualquer outro tipo.`;
   }
   if (direcionaLocal) {
     const montarParaLocal = () => {
@@ -693,7 +721,9 @@ function telaNovo() {
     if (faltam.length) { $('#n-erro').textContent = 'Preencha: ' + faltam.join(', ') + '.'; return; }
     if (rec && dados.fim < dados.inicio) { $('#n-erro').textContent = 'O fim da recorrência deve ser igual ou depois da primeira ocorrência.'; return; }
     $('#n-enviar').disabled = true;
-    const envio = { chamado: dados, fotos: paraEnvio(fotos) };
+    const enviados = await paraEnvio(fotos);
+    if (!enviados) { if ($('#n-enviar')) $('#n-enviar').disabled = false; return; }
+    const envio = { chamado: dados, fotos: enviados };
     const r = rec
       ? await executar('abrirRecorrente', envio, null, (res) => {
         aviso(`Recorrência criada${res.pessoas > 1 ? ` para ${res.pessoas} pessoas` : ''}: ${res.total} ocorrência(s). ${res.abertos ? res.abertos + ' chamado(s) já aberto(s) agora.' : 'A primeira abre automaticamente perto da data.'}`);
@@ -759,7 +789,7 @@ function telaDetalhe(id) {
         <section class="cartao"><h2>Comentários e tratativa</h2>
           ${c.comentarios.length ? c.comentarios.map((m) => `<div class="comentario"><div class="pequeno mudo">${esc(nomeUsuario(m.usuario))} · ${fmtDataHora(m.em)}</div>${m.texto ? `<div class="texto-livre">${esc(m.texto)}</div>` : ''}${blocoAnexos(m.anexos)}</div>`).join('') : '<p class="mudo">Nenhum comentário.</p>'}
           <form id="form-com" novalidate><div class="campo"><label for="c-txt" class="pequeno">Novo comentário</label><textarea id="c-txt" style="min-height:70px" placeholder="O que foi feito, próximos passos…"></textarea></div>
-            <div class="campo"><span class="rotulo pequeno">Fotos e anexos da tratativa (opcional, até ${MAX_ANEXOS}, 5 MB cada)</span><div class="fotos" id="c-anexos"></div></div>
+            <div class="campo"><span class="rotulo pequeno">Fotos e anexos da tratativa (opcional, sem limite de quantidade, até 30 MB cada)</span><div class="fotos" id="c-anexos"></div></div>
             <button class="botao secundario">Comentar</button></form>
         </section>
         <section class="cartao"><h2>Histórico</h2><ul class="linha-tempo">
@@ -782,11 +812,15 @@ function telaDetalhe(id) {
   if (encerrarRec) $('#b-enc-rec').onclick = () => confirmar(`Encerrar a recorrência “${rec.titulo}”? Nenhuma nova ocorrência será aberta. As que já foram abertas continuam valendo.`,
     async () => (await executar('encerrarRecorrencia', { id: rec.id }, 'Recorrência encerrada.', voltar)) !== false, 'Encerrar');
   ligarAnexos('c-anexos', anexos);
-  $('#form-com').onsubmit = (ev) => {
+  let enviandoCom = false;
+  $('#form-com').onsubmit = async (ev) => {
     ev.preventDefault();
     const t = $('#c-txt').value.trim();
     if (!t && !anexos.length) { aviso('Escreva o comentário ou anexe uma foto/arquivo.', true); return; }
-    executar('comentar', { id, texto: t, anexos: anexos.map((a) => ({ nome: a.nome, dataUrl: a.dataUrl })) }, 'Comentário registrado.', voltar);
+    if (enviandoCom) return; // toque duplo não registra duas vezes
+    enviandoCom = true;
+    try { const enviados = await paraEnvio(anexos); if (enviados) await executar('comentar', { id, texto: t, anexos: enviados }, 'Comentário registrado.', voltar); }
+    finally { enviandoCom = false; }
   };
   ligarBaixarAnexos();
 }
@@ -809,7 +843,7 @@ function ligarBaixarAnexos() {
 }
 function lerArquivo(arq) {
   return new Promise((ok, falha) => {
-    if (arq.size > MAX_ANEXO_BYTES) return falha(new Error(`Arquivo grande demais (máx. 5 MB): ${arq.name}`));
+    if (arq.size > MAX_ANEXO_BYTES) return falha(new Error(`Arquivo grande demais (máx. 30 MB): ${arq.name}`));
     const l = new FileReader(); l.onerror = () => falha(new Error('Não foi possível ler o arquivo.')); l.onload = () => ok(l.result); l.readAsDataURL(arq);
   });
 }
@@ -822,15 +856,17 @@ function ligarAnexos(idCampo, lista) {
     caixa.innerHTML = lista.map((a, i) => `<div class="miniatura">${ehImagem(a.tipo) ? `<img src="${a.dataUrl}" alt="">` : `<span class="pequeno" style="padding:6px;word-break:break-all">📎 ${esc(a.nome)}</span>`}<button type="button" class="remover" data-i="${i}" aria-label="Remover anexo ${i + 1}">×</button></div>`).join('')
       // 23/11/2026: além da câmera, escolher da GALERIA do celular ou do explorador de arquivos do computador.
       // "capture" força a câmera no celular, por isso só o botão Câmera tem esse atributo (e só aparece em tela de toque).
-      + (lista.length < MAX_ANEXOS ? `${ehToque() ? `<label class="adicionar-foto">＋<br>Câmera<input type="file" accept="image/*" capture="environment" data-tipo="camera"></label>` : ''}
+      + `${ehToque() ? `<label class="adicionar-foto">＋<br>Câmera<input type="file" accept="image/*" capture="environment" data-tipo="camera"></label>` : ''}
         <label class="adicionar-foto">＋<br>${ehToque() ? 'Galeria' : 'Imagem'}<input type="file" accept="image/*" multiple data-tipo="galeria"></label>
-        <label class="adicionar-foto">＋<br>Arquivo<input type="file" multiple data-tipo="arquivo"></label>` : '');
+        <label class="adicionar-foto">＋<br>Arquivo<input type="file" multiple data-tipo="arquivo"></label>`;
     $$('.remover', caixa).forEach((b) => b.addEventListener('click', () => { lista.splice(Number(b.dataset.i), 1); desenhar(); }));
     $$('input[type=file]', caixa).forEach((inp) => inp.addEventListener('change', async () => {
-      for (const arq of Array.from(inp.files).slice(0, MAX_ANEXOS - lista.length)) {
+      for (const arq of Array.from(inp.files)) {
         try {
           if (arq.type.startsWith('image/')) lista.push({ nome: arq.name.replace(/\.\w+$/, '') + '.jpg', tipo: 'image/jpeg', dataUrl: await lerFoto(arq) });
-          else lista.push({ nome: arq.name, tipo: arq.type || 'application/octet-stream', dataUrl: await lerArquivo(arq) });
+          else if (arq.size > MAX_ANEXO_BYTES) throw new Error(`Arquivo grande demais (máx. 30 MB): ${arq.name}`);
+          else if (!arq.size) throw new Error(`Arquivo vazio: ${arq.name}`);
+          else lista.push({ nome: arq.name, tipo: arq.type || 'application/octet-stream', arquivo: arq }); // lido só na hora de enviar
         } catch (e) { aviso(e.message, true); }
       }
       desenhar();
@@ -888,7 +924,7 @@ function janelaFechar(c) {
       if (ehConfidencial(c)) { // Pessoal – Casa (30/11) e Assédio (18/12/2026): foto/anexo opcional
         const campo = $('#f-fotos').closest('.campo');
         campo.querySelector('.obrig').hidden = true;
-        campo.querySelector('.pequeno.mudo').textContent = `Opcional ${ehAssedio(c) ? 'no canal confidencial' : 'na fila Pessoal – Casa'} (até 5 itens, 5 MB cada). Câmera, Galeria/Imagem ou Arquivo.`;
+        campo.querySelector('.pequeno.mudo').textContent = `Opcional ${ehAssedio(c) ? 'no canal confidencial' : 'na fila Pessoal – Casa'} (sem limite de quantidade, até 30 MB cada). Câmera, Galeria/Imagem ou Arquivo.`;
       }
     },
     aoConfirmar: async () => {
@@ -897,7 +933,10 @@ function janelaFechar(c) {
       if (!sol) faltam.push('descrição da solução'); if (!res) faltam.push('resultado final');
       if (!fotos.length && !ehConfidencial(c)) { faltam.push('foto ou anexo'); $('#f-fotos-erro').textContent = 'Trava: nenhum chamado é fechado sem foto ou anexo.'; }
       if (faltam.length) { $('#f-erro').textContent = 'Preencha: ' + faltam.join(', ') + '.'; return false; }
-      const r = await executar('fechar', { id: c.id, solucao: sol, resultado: res, fotos: paraEnvio(fotos) }, `Chamado ${numeroChamado(c)} fechado.`, () => telaDetalhe(c.id));
+      const enviados = await paraEnvio(fotos);
+      if (!$('#janela').open) return false; // cancelou durante o envio: não fecha o chamado
+      if (!enviados) { $('#f-erro').textContent = 'Os anexos não foram enviados. Tente de novo.'; return false; }
+      const r = await executar('fechar', { id: c.id, solucao: sol, resultado: res, fotos: enviados }, `Chamado ${numeroChamado(c)} fechado.`, () => telaDetalhe(c.id));
       return r !== false;
     },
   });
