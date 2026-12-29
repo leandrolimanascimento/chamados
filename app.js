@@ -117,6 +117,7 @@ const AVISO_ASSEDIO = '🔒 Canal confidencial: só você e Leandro Lima Nascime
 const unidade = (id) => (id === UNIDADE_CASA.id ? UNIDADE_CASA : db.unidades.find((u) => u.id === id));
 const setor = (id) => db.setores.find((s) => s.id === id);
 const usuario = (id) => db.usuarios.find((u) => u.id === id);
+const estaAtivo = (u) => !!u && u.ativo !== false; // 29/12/2026: colaborador desligado fica inativo (o servidor garante)
 const nomeUnidade = (id) => unidade(id)?.nome ?? '(unidade excluída)';
 const nomeSetor = (id) => setor(id)?.nome ?? '(setor excluído)';
 const nomeUsuario = (id) => (id ? usuario(id)?.nome ?? '(usuário excluído)' : '—');
@@ -625,7 +626,7 @@ function telaNovo() {
     const montarParaLocal = () => {
       const uni = $('#n-uni').value, atual = $('#n-para-local').value;
       const alvo = u.perfil === 'Gerente' ? 'Frentista' : 'Gerente';
-      const pessoas = uni ? db.usuarios.filter((x) => x.perfil === alvo && x.unidades.includes(uni) && x.id !== u.id).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')) : [];
+      const pessoas = uni ? db.usuarios.filter((x) => x.perfil === alvo && x.unidades.includes(uni) && x.id !== u.id && estaAtivo(x)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')) : [];
       const grupo = u.perfil === 'Gerente' && pessoas.length > 1 ? [{ id: 'grupo:frentistas:' + uni, nome: `Todos os frentistas de ${nomeUnidade(uni)} (${pessoas.length}) – um chamado para cada` }] : [];
       $('#n-para-local').innerHTML = '<option value="">Fila do Escritório (chamado normal)</option>' + opcoes(grupo.concat(pessoas.map((x) => ({ id: x.id, nome: `${x.nome} (${x.perfil})` }))), atual)
         + (uni && !pessoas.length ? `<option disabled>— nenhum ${alvo.toLowerCase()} cadastrado nesta unidade —</option>` : '');
@@ -662,7 +663,7 @@ function telaNovo() {
     const [id, uni] = v.split('@'); return { unidade: uni, para: id };
   };
   if (rede) {
-    const pessoas = (filtro) => db.usuarios.filter(filtro).length;
+    const pessoas = (filtro) => db.usuarios.filter(estaAtivo).filter(filtro).length;
     const montarPara = () => {
       const filas = db.unidades.map((un) => ({ id: 'fila:' + un.id, nome: `Fila do Escritório – ${un.nome}` }));
       const grupos = [
@@ -671,10 +672,10 @@ function telaNovo() {
         ...db.unidades.map((un) => ({ id: 'grupo:frentistas:' + un.id, nome: `Todos os frentistas – ${un.nome} (${pessoas((x) => x.perfil === 'Frentista' && x.unidades.includes(un.id))})` })),
       ];
       // cada pessoa aparece com a unidade; quem atende mais de uma unidade aparece uma vez por unidade
-      const lista = db.usuarios.filter((x) => PERFIS_DESTINO.includes(x.perfil))
+      const lista = db.usuarios.filter((x) => PERFIS_DESTINO.includes(x.perfil) && estaAtivo(x))
         .flatMap((x) => x.unidades.filter((id) => unidade(id)).map((id) => ({ id: `${x.id}@${id}`, nome: `${x.nome} (${x.perfil} – ${nomeUnidade(id)})` })))
         .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-      const outroCasa = db.usuarios.find((x) => membroCasa(x) && x.id !== u.id);
+      const outroCasa = db.usuarios.find((x) => membroCasa(x) && x.id !== u.id && estaAtivo(x));
       $('#n-para').innerHTML = '<option value="">Selecione</option>'
         + (membroCasa(u) && outroCasa ? `<optgroup label="Pessoal (só Leandro Nascimento e Thais veem)">${opcoes([{ id: UNIDADE_CASA.id, nome: `Pessoal – Casa (vai para ${outroCasa.nome})` }])}</optgroup>` : '')
         + `<optgroup label="Chamado normal (fila do Escritório → Leandro Cardoso)">${opcoes(filas)}</optgroup>`
@@ -742,8 +743,9 @@ function telaNovo() {
 // ===================== Detalhe do chamado =====================
 function responsaveisPossiveis(c) {
   if (ehAssedio(c)) return [diretorAssedio()].filter(Boolean);
-  if (ehCasa(c)) return db.usuarios.filter(membroCasa).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-  return db.usuarios.filter((x) => ehRede(x) || x.unidades.includes(c.unidade)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  // inativos ficam de fora; o responsável atual inativo só aparece no chamado aberto, para não trocar a pessoa sem querer
+  return db.usuarios.filter((x) => (ehCasa(c) ? membroCasa(x) : ehRede(x) || x.unidades.includes(c.unidade)) && (estaAtivo(x) || (x.id === c.responsavel && c.status !== 'Fechado')))
+    .map((x) => (estaAtivo(x) ? x : { id: x.id, nome: `${x.nome} (inativo)` })).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 }
 
 function telaDetalhe(id) {
@@ -1032,7 +1034,8 @@ async function telaNotificacoes() {
 }
 
 // ===================== Cadastros =====================
-const filtroUsuarios = { unidade: '' };
+const filtroUsuarios = { unidade: '', situacao: 'ativos' };
+const SITUACOES_USUARIO = [{ id: 'ativos', nome: 'Apenas ativos' }, { id: 'inativos', nome: 'Apenas inativos' }, { id: 'todos', nome: 'Todos' }];
 
 function telaCadastros(aba) {
   const u = sessao();
@@ -1046,10 +1049,12 @@ function telaCadastros(aba) {
     corpo = `<div class="tabela-rolagem"><table><thead><tr><th>Setor</th>${pode ? '<th></th>' : ''}</tr></thead><tbody>
       ${db.setores.map((x) => `<tr><td>${esc(x.nome)}</td>${pode ? acoesLinha(x.id) : ''}</tr>`).join('')}</tbody></table></div>`;
   } else {
-    const lista = db.usuarios.filter((x) => !filtroUsuarios.unidade || x.unidades.includes(filtroUsuarios.unidade)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-    corpo = `<div class="filtros"><div class="campo" style="max-width:280px"><label for="fu-uni">Filtro de Unidades</label><select id="fu-uni"><option value="">Todas</option>${opcoes(db.unidades, filtroUsuarios.unidade)}</select></div><p class="mudo pequeno" style="margin:0 0 10px">${fmtNum(lista.length)} usuário(s)</p></div>
-      ${lista.length ? `<div class="tabela-rolagem"><table><thead><tr><th>Nome Completo</th><th>Perfil</th><th>Unidade(s)</th>${pode ? '<th>WhatsApp</th><th>E-mail</th><th>Usuário</th><th>Senha</th><th></th>' : ''}</tr></thead><tbody>
-      ${lista.map((x) => `<tr><td>${esc(x.nome)}</td><td>${esc(x.perfil)}</td><td>${esc(x.unidades.map(nomeUnidade).join(', '))}</td>${pode ? `<td>${esc(x.whatsapp)}</td><td>${esc(x.email)}</td><td>${esc(x.usuario)}</td><td>••••••</td>${acoesLinha(x.id)}` : ''}</tr>`).join('')}</tbody></table></div>` : '<div class="vazio">Nenhum usuário nesta unidade.</div>'}`;
+    const daUnidade = db.usuarios.filter((x) => !filtroUsuarios.unidade || x.unidades.includes(filtroUsuarios.unidade));
+    const nAtivos = daUnidade.filter(estaAtivo).length;
+    const lista = daUnidade.filter((x) => filtroUsuarios.situacao === 'todos' || estaAtivo(x) === (filtroUsuarios.situacao === 'ativos')).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    corpo = `<div class="filtros"><div class="campo" style="max-width:280px"><label for="fu-uni">Filtro de Unidades</label><select id="fu-uni"><option value="">Todas</option>${opcoes(db.unidades, filtroUsuarios.unidade)}</select></div><div class="campo" style="max-width:220px"><label for="fu-sit">Situação</label><select id="fu-sit">${opcoes(SITUACOES_USUARIO, filtroUsuarios.situacao)}</select></div><p class="mudo pequeno" style="margin:0 0 10px">${fmtNum(lista.length)} usuário(s) na lista · ${fmtNum(nAtivos)} ativo(s) · ${fmtNum(daUnidade.length - nAtivos)} inativo(s)</p></div>
+      ${lista.length ? `<div class="tabela-rolagem"><table><thead><tr><th>Nome Completo</th><th>Situação</th><th>Perfil</th><th>Unidade(s)</th>${pode ? '<th>WhatsApp</th><th>E-mail</th><th>Usuário</th><th>Senha</th><th></th>' : ''}</tr></thead><tbody>
+      ${lista.map((x) => `<tr><td>${esc(x.nome)}</td><td>${seloSituacao(x)}</td><td>${esc(x.perfil)}</td><td>${esc(x.unidades.map(nomeUnidade).join(', '))}</td>${pode ? `<td>${esc(x.whatsapp)}</td><td>${esc(x.email)}</td><td>${esc(x.usuario)}</td><td>••••••</td>${acoesLinha(x.id, botaoSituacao(x, u))}` : ''}</tr>`).join('')}</tbody></table></div>` : '<div class="vazio">Nenhum usuário com estes filtros.</div>'}`;
   }
   const titulos = { unidades: 'Unidade', setores: 'Setor', usuarios: 'Usuário' };
   moldura('cadastros', `
@@ -1058,18 +1063,44 @@ function telaCadastros(aba) {
     <nav class="abas">${['unidades', 'setores', 'usuarios'].map((a) => `<a href="#/cadastros/${a}" class="${a === aba ? 'ativo' : ''}">${{ unidades: 'Unidades', setores: 'Setores', usuarios: 'Usuários' }[a]}</a>`).join('')}</nav>
     ${pode ? '' : '<div class="faixa-leitura">Somente consulta. Apenas os perfis Escritorio e Diretoria podem adicionar, editar ou excluir cadastros.</div>'}
     ${corpo}`);
-  if (aba === 'usuarios') $('#fu-uni').onchange = (e) => { filtroUsuarios.unidade = e.target.value; telaCadastros('usuarios'); };
+  if (aba === 'usuarios') {
+    $('#fu-uni').onchange = (e) => { filtroUsuarios.unidade = e.target.value; telaCadastros('usuarios'); };
+    $('#fu-sit').onchange = (e) => { filtroUsuarios.situacao = e.target.value; telaCadastros('usuarios'); };
+  }
   if (!pode) return;
   const form = { unidades: formUnidade, setores: formSetor, usuarios: formUsuario }[aba];
   $('#b-add').onclick = () => form(null);
   $$('[data-editar]').forEach((b) => b.onclick = () => form(b.dataset.editar));
+  $$('[data-situacao]').forEach((b) => b.onclick = () => janelaSituacao(b.dataset.situacao));
   $$('[data-excluir]').forEach((b) => b.onclick = () => {
     const nomeItem = { unidades: nomeUnidade, setores: nomeSetor, usuarios: nomeUsuario }[aba](b.dataset.excluir);
     confirmar(`Excluir "${nomeItem}"? Cadastros em uso não podem ser excluídos.`, () =>
       executar('excluir', { tipo: aba, id: b.dataset.excluir }, 'Excluído.', () => telaCadastros(aba)).then((r) => r !== false));
   });
 }
-const acoesLinha = (id) => `<td style="white-space:nowrap;text-align:right"><button class="botao secundario pequeno" data-editar="${id}">Editar</button> <button class="botao perigo pequeno" data-excluir="${id}">Excluir</button></td>`;
+const seloSituacao = (x) => (estaAtivo(x) ? '<span class="selo st-andamento">Ativo</span>' : '<span class="selo st-fechado">Inativo</span>');
+// o próprio usuário e o diretor do canal confidencial não podem ser desativados (o servidor também bloqueia)
+const botaoSituacao = (x, eu) => (x.id === eu.id || (diretorAssedio() && diretorAssedio().id === x.id) ? ''
+  : `<button class="botao secundario pequeno" data-situacao="${x.id}">${estaAtivo(x) ? 'Desativar' : 'Reativar'}</button> `);
+
+/** Ativar/desativar colaborador (29/12/2026): mostra o que ficou com a pessoa antes de desativar. */
+function janelaSituacao(id) {
+  const x = usuario(id), desativar = estaAtivo(x);
+  const abertos = db.chamados.filter((c) => c.responsavel === id && c.status !== 'Fechado').sort((a, b) => a.numero - b.numero);
+  const recs = (db.recorrencias || []).filter((r) => r.para === id && r.ativa);
+  abrirJanela(desativar ? 'Desativar usuário' : 'Reativar usuário', desativar ? `
+    <p>Desativar <strong>${esc(x.nome)}</strong>? A pessoa perde o acesso na hora e deixa de receber chamados, tarefas recorrentes, e-mails e WhatsApp. O histórico fica guardado e dá para reativar quando quiser.</p>
+    ${abertos.length ? `<p class="faixa-leitura"><strong>${abertos.length} chamado(s) aberto(s)</strong> estão com esta pessoa: ${abertos.map((c) => `<a href="#/chamado/${c.id}" data-ir>${numeroChamado(c)}</a>`).join(', ')}. Eles continuam no nome dela até você trocar o responsável em cada um.</p>` : ''}
+    ${recs.length ? `<p class="faixa-leitura"><strong>${recs.length} recorrência(s) ativa(s)</strong> são para esta pessoa: ${recs.map((r) => esc(r.titulo)).join(', ')}. Enquanto ela estiver inativa, as datas passam sem abrir chamado. Para outra pessoa assumir, edite em Recorrentes.</p>` : ''}` : `
+    <p>Reativar <strong>${esc(x.nome)}</strong>? A pessoa volta a entrar com o mesmo usuário e senha e a receber chamados, tarefas recorrentes, e-mails e WhatsApp. Confira se os contatos ainda são estes:</p>
+    <p>WhatsApp: ${esc(x.whatsapp || '—')}<br>E-mail: ${esc(x.email || '—')}</p>
+    ${recs.length ? `<p class="mudo pequeno">${recs.length} recorrência(s) voltam a abrir nas próximas datas. O que venceu no período inativo não é aberto.</p>` : ''}`, {
+    textoOk: desativar ? 'Desativar' : 'Reativar',
+    aoAbrir: (j) => $$('[data-ir]', j).forEach((a) => a.addEventListener('click', () => j.close())),
+    aoConfirmar: async () => (await executar('situacaoUsuario', { id, ativo: !desativar }, desativar ? 'Usuário desativado.' : 'Usuário reativado.', () => telaCadastros('usuarios'))) !== false,
+  });
+}
+const acoesLinha = (id, extra = '') => `<td style="white-space:nowrap;text-align:right"><button class="botao secundario pequeno" data-editar="${id}">Editar</button> ${extra}<button class="botao perigo pequeno" data-excluir="${id}">Excluir</button></td>`;
 
 function formUnidade(id) {
   const x = id ? unidade(id) : { nome: '', municipio: '', cnpj: '' };
@@ -1214,8 +1245,8 @@ function telaRecorrencia(id) {
 
 function janelaEditarRecorrencia(r) {
   // pessoa@unidade, como no "Para quem" da abertura (só pessoas: grupo vira uma recorrência por pessoa já na criação)
-  const pessoas = db.usuarios.filter((x) => PERFIS_DESTINO.includes(x.perfil))
-    .flatMap((x) => x.unidades.filter((id) => unidade(id)).map((id) => ({ id: `${x.id}@${id}`, nome: `${x.nome} (${x.perfil} – ${nomeUnidade(id)})` })))
+  const pessoas = db.usuarios.filter((x) => PERFIS_DESTINO.includes(x.perfil) && (estaAtivo(x) || x.id === r.para))
+    .flatMap((x) => x.unidades.filter((id) => unidade(id)).map((id) => ({ id: `${x.id}@${id}`, nome: `${x.nome} (${x.perfil} – ${nomeUnidade(id)})${estaAtivo(x) ? '' : ' – inativo'}` })))
     .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
   abrirJanela('Editar chamado recorrente', `
     <p class="mudo pequeno">As mudanças valem para as próximas ocorrências. Os chamados já abertos não mudam.</p>
