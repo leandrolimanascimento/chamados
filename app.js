@@ -19,7 +19,7 @@ const PERIODICIDADES = ['Diária', 'Semanal', 'Quinzenal', 'Mensal', 'Anual'];
 const PERFIS_DESTINO = ['Gerente', 'Frentista'];
 const MAX_ANEXO_BYTES = 30 * 1024 * 1024; // 28/12/2026: quantidade sem limite; 30 MB por arquivo (teto do Google)
 const FOTO_LADO_MAX = 1024;
-const COR_UNIDADE = { sjb: 'var(--cor-sjb)', lza: 'var(--cor-lza)', aru: 'var(--cor-aru)' };
+const COR_UNIDADE = { sjb: 'var(--cor-sjb)', lza: 'var(--cor-lza)', aru: 'var(--cor-aru)', escritorio: '#7a8288' };
 
 // ===================== Utilidades =====================
 const $ = (sel, raiz = document) => raiz.querySelector(sel);
@@ -104,6 +104,8 @@ async function atualizarPorTras() {
 
 // 30/11/2026: fila "Pessoal – Casa" (só Leandro Nascimento e Thais; o servidor esconde dos demais)
 const UNIDADE_CASA = { id: 'casa', nome: 'Pessoal – Casa' };
+// 29/12/2026: chamado da Diretoria direto para a fila do Escritório, sem posto (unidade fixa, fora de Cadastros)
+const UNIDADE_ESCRITORIO = { id: 'escritorio', nome: 'Escritório' };
 const MEMBROS_CASA = ['leandro lima nascimento', 'thais gomes coutinho'];
 const semAcento = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const membroCasa = (u) => !!u && MEMBROS_CASA.includes(semAcento(u.nome));
@@ -114,7 +116,7 @@ const ehAssedio = (c) => !!c && c.setor === SETOR_ASSEDIO;
 const ehConfidencial = (c) => ehCasa(c) || ehAssedio(c);
 const diretorAssedio = () => db.usuarios.find((x) => semAcento(x.nome) === 'leandro lima nascimento');
 const AVISO_ASSEDIO = '🔒 Canal confidencial: só você e Leandro Lima Nascimento (diretor) verão este registro. Os avisos por e-mail e WhatsApp não mostram o conteúdo, só que há novidade. Foto ou anexo é obrigatório na abertura.';
-const unidade = (id) => (id === UNIDADE_CASA.id ? UNIDADE_CASA : db.unidades.find((u) => u.id === id));
+const unidade = (id) => (id === UNIDADE_CASA.id ? UNIDADE_CASA : id === UNIDADE_ESCRITORIO.id ? UNIDADE_ESCRITORIO : db.unidades.find((u) => u.id === id));
 const setor = (id) => db.setores.find((s) => s.id === id);
 const usuario = (id) => db.usuarios.find((u) => u.id === id);
 const estaAtivo = (u) => !!u && u.ativo !== false; // 29/12/2026: colaborador desligado fica inativo (o servidor garante)
@@ -130,6 +132,8 @@ const ehRede = (u) => PERFIS_REDE.includes(u.perfil);
 const podeGerirCadastros = (u) => ehRede(u);
 const podeVerPainel = (u) => ehRede(u) || u.perfil === 'Gerente';
 const unidadesDo = (u) => (ehRede(u) ? db.unidades.map((x) => x.id) : u.unidades.filter((id) => unidade(id)));
+// filtros e painel: a Rede também escolhe "Escritório" (chamados sem posto)
+const unidadesFiltro = (u) => unidadesDo(u).concat(ehRede(u) ? [UNIDADE_ESCRITORIO.id] : []);
 const gerenteDa = (u, unidadeId) => u.perfil === 'Gerente' && u.unidades.includes(unidadeId);
 const podeGerirChamado = (u, c) => c.status !== 'Fechado' && (ehRede(u) || gerenteDa(u, c.unidade));
 const podeDarAndamento = (u, c) => c.status !== 'Fechado' && (podeGerirChamado(u, c) || c.responsavel === u.id);
@@ -440,7 +444,7 @@ const topN = (mapa, nome, n = 5) => Object.entries(mapa).sort((a, b) => b[1] - a
 function telaPainel() {
   const u = sessao();
   if (!podeVerPainel(u)) { location.hash = '#/chamados'; return; }
-  const minhas = unidadesDo(u);
+  const minhas = unidadesFiltro(u);
   if (filtroPainel.unidade && !minhas.includes(filtroPainel.unidade)) filtroPainel.unidade = '';
   const base = chamadosVisiveis().filter((c) => !filtroPainel.unidade || c.unidade === filtroPainel.unidade);
   const desde = filtroPainel.dias ? Date.now() - Number(filtroPainel.dias) * 86400e3 : 0;
@@ -540,7 +544,7 @@ function telaChamados() {
     <div class="cabecalho-pagina"><div><h1>Chamados</h1><p class="mudo">Você vê ${escopo}.</p></div><div class="acoes"><button class="botao secundario" id="b-atualizar">Atualizar</button>${ehRede(u) ? '<a class="botao secundario" href="#/recorrencias">↻ Recorrentes</a>' : ''}<a class="botao" href="#/novo">＋ Novo chamado</a></div></div>
     <div class="filtros">
       <div class="campo"><label for="f-st">Situação</label><select id="f-st">${opcoes([{ id: 'pendentes', nome: 'Todos, exceto fechados' }, { id: 'fila', nome: 'Fila do Escritório (sem responsável)' }, { id: 'vencidos', nome: 'EM ATRASO' }, ...STATUS.map((s) => ({ id: s, nome: s })), { id: '', nome: 'Todas' }], filtroLista.status)}</select></div>
-      <div class="campo"><label for="f-un">Unidade</label><select id="f-un"><option value="">Todas</option>${opcoes(unidadesDo(u).map(unidade), filtroLista.unidade)}</select></div>
+      <div class="campo"><label for="f-un">Unidade</label><select id="f-un"><option value="">Todas</option>${opcoes(unidadesFiltro(u).map(unidade), filtroLista.unidade)}</select></div>
       <div class="campo"><label for="f-se">Setor</label><select id="f-se"><option value="">Todos</option>${opcoes(db.setores, filtroLista.setor)}</select></div>
       <div class="campo"><label for="f-pr">Prioridade</label><select id="f-pr"><option value="">Todas</option>${opcoes(PRIORIDADES, filtroLista.prioridade)}</select></div>
       <div class="campo"><label for="f-fd">Fechado de</label><input type="date" id="f-fd" value="${esc(filtroLista.fechDe)}"></div>
@@ -665,7 +669,8 @@ function telaNovo() {
   if (rede) {
     const pessoas = (filtro) => db.usuarios.filter(estaAtivo).filter(filtro).length;
     const montarPara = () => {
-      const filas = db.unidades.map((un) => ({ id: 'fila:' + un.id, nome: `Fila do Escritório – ${un.nome}` }));
+      const semPosto = u.perfil === 'Diretoria' ? [{ id: 'fila:' + UNIDADE_ESCRITORIO.id, nome: 'Fila do Escritório (sem posto)' }] : [];
+      const filas = semPosto.concat(db.unidades.map((un) => ({ id: 'fila:' + un.id, nome: `Fila do Escritório – ${un.nome}` })));
       const grupos = [
         { id: 'grupo:gerentes', nome: `Todos os gerentes – todas as unidades (${pessoas((x) => x.perfil === 'Gerente')})` },
         { id: 'grupo:frentistas', nome: `Todos os frentistas – todas as unidades (${pessoas((x) => x.perfil === 'Frentista')})` },
@@ -965,7 +970,7 @@ function telaRelatorios() {
     <div class="filtros">
       <div class="campo"><label for="r-de">De</label><input type="date" id="r-de" value="${filtroRel.de}"></div>
       <div class="campo"><label for="r-ate">Até</label><input type="date" id="r-ate" value="${filtroRel.ate}"></div>
-      <div class="campo"><label for="r-un">Unidade</label><select id="r-un"><option value="">Todas</option>${opcoes(unidadesDo(u).map(unidade), filtroRel.unidade)}</select></div>
+      <div class="campo"><label for="r-un">Unidade</label><select id="r-un"><option value="">Todas</option>${opcoes(unidadesFiltro(u).map(unidade), filtroRel.unidade)}</select></div>
       <div class="campo"><label for="r-se">Setor</label><select id="r-se"><option value="">Todos</option>${opcoes(db.setores, filtroRel.setor)}</select></div>
       <div class="campo"><label for="r-st">Status</label><select id="r-st"><option value="">Todos</option>${opcoes(STATUS, filtroRel.status)}</select></div>
       <div class="campo"><label for="r-pr">Prioridade</label><select id="r-pr"><option value="">Todas</option>${opcoes(PRIORIDADES, filtroRel.prioridade)}</select></div>
