@@ -1088,16 +1088,20 @@ function janelaSituacao(id) {
   const x = usuario(id), desativar = estaAtivo(x);
   const abertos = db.chamados.filter((c) => c.responsavel === id && c.status !== 'Fechado').sort((a, b) => a.numero - b.numero);
   const recs = (db.recorrencias || []).filter((r) => r.para === id && r.ativa);
+  const fila = abertos.filter((c) => !ehConfidencial(c)), casa = abertos.length - fila.length; // Casa só pode ficar com os dois membros
+  const cardosoAtivo = db.usuarios.some((y) => semAcento(y.nome) === 'leandro cabral cardoso' && y.id !== id && estaAtivo(y));
   abrirJanela(desativar ? 'Desativar usuário' : 'Reativar usuário', desativar ? `
     <p>Desativar <strong>${esc(x.nome)}</strong>? A pessoa perde o acesso na hora e deixa de receber chamados, tarefas recorrentes, e-mails e WhatsApp. O histórico fica guardado e dá para reativar quando quiser.</p>
-    ${abertos.length ? `<p class="faixa-leitura"><strong>${abertos.length} chamado(s) aberto(s)</strong> estão com esta pessoa: ${abertos.map((c) => `<a href="#/chamado/${c.id}" data-ir>${numeroChamado(c)}</a>`).join(', ')}. Eles continuam no nome dela até você trocar o responsável em cada um.</p>` : ''}
+    ${abertos.length ? `<p class="faixa-leitura"><strong>${abertos.length} chamado(s) aberto(s)</strong> estão com esta pessoa: ${abertos.map((c) => `<a href="#/chamado/${c.id}" data-ir>${numeroChamado(c)}</a>`).join(', ')}. ${fila.length ? `${casa ? fila.length : 'Ao desativar,'} ${casa ? 'deles vão' : 'eles vão'} para a fila do Escritório${cardosoAtivo ? ' (Leandro Cardoso)' : ', sem responsável'}.` : ''}${casa ? ` ${casa} da fila Pessoal – Casa continua(m) no nome dela.` : ''}</p>` : ''}
     ${recs.length ? `<p class="faixa-leitura"><strong>${recs.length} recorrência(s) ativa(s)</strong> são para esta pessoa: ${recs.map((r) => esc(r.titulo)).join(', ')}. Enquanto ela estiver inativa, as datas passam sem abrir chamado. Para outra pessoa assumir, edite em Recorrentes.</p>` : ''}` : `
     <p>Reativar <strong>${esc(x.nome)}</strong>? A pessoa volta a entrar com o mesmo usuário e senha e a receber chamados, tarefas recorrentes, e-mails e WhatsApp. Confira se os contatos ainda são estes:</p>
     <p>WhatsApp: ${esc(x.whatsapp || '—')}<br>E-mail: ${esc(x.email || '—')}</p>
     ${recs.length ? `<p class="mudo pequeno">${recs.length} recorrência(s) voltam a abrir nas próximas datas. O que venceu no período inativo não é aberto.</p>` : ''}`, {
     textoOk: desativar ? 'Desativar' : 'Reativar',
     aoAbrir: (j) => $$('[data-ir]', j).forEach((a) => a.addEventListener('click', () => j.close())),
-    aoConfirmar: async () => (await executar('situacaoUsuario', { id, ativo: !desativar }, desativar ? 'Usuário desativado.' : 'Usuário reativado.', () => telaCadastros('usuarios'))) !== false,
+    aoConfirmar: async () => (await executar('situacaoUsuario', { id, ativo: !desativar }, null, (r) => {
+      aviso(desativar ? `Usuário desativado.${r.transferidos ? ` ${r.transferidos} chamado(s) foram para a fila do Escritório.` : ''}` : 'Usuário reativado.'); telaCadastros('usuarios');
+    })) !== false,
   });
 }
 const acoesLinha = (id, extra = '') => `<td style="white-space:nowrap;text-align:right"><button class="botao secundario pequeno" data-editar="${id}">Editar</button> ${extra}<button class="botao perigo pequeno" data-excluir="${id}">Excluir</button></td>`;
